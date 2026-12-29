@@ -15,7 +15,7 @@ const FILE_FIELDS: &str =
     "id,name,mimeType,size,md5Checksum,capabilities/canDownload,shortcutDetails/targetId";
 /// Google Video Streaming (gvs) trả 403 với User-Agent không phải trình duyệt khi tải URL
 /// `videoplayback` đã ký mà trình xem Drive vừa bắt được. Gửi UA Chrome khi request stream.
-const STREAM_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+pub(crate) const STREAM_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
 /// File đã xác minh, gửi cho frontend để xem trước
@@ -31,6 +31,12 @@ pub struct DriveFile {
     pub can_download: bool,
     /// Thư mục con tương đối khi file lấy từ một thư mục
     pub rel_dir: String,
+}
+
+/// Kết quả resolve một link: danh sách file + cảnh báo (thư mục rỗng / 0 video…).
+pub struct ResolveOutcome {
+    pub files: Vec<DriveFile>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +106,11 @@ impl DriveClient {
         Self { http, auth }
     }
 
+    /// Client dùng chung cho các lời gọi ngoài Drive API (endpoint /playback).
+    pub fn http(&self) -> reqwest::Client {
+        self.http.clone()
+    }
+
     /// Gửi GET có xác thực; gặp 401 thì làm mới token và thử lại một lần.
     async fn send(
         &self,
@@ -143,7 +154,7 @@ impl DriveClient {
     }
 
     /// Đọc một link: file → 1 mục, thư mục → toàn bộ video bên trong (đệ quy).
-    pub async fn resolve(&self, account: &str, id: &str) -> AppResult<Vec<DriveFile>> {
+    pub async fn resolve(&self, account: &str, id: &str) -> AppResult<ResolveOutcome> {
         let mut raw = self.get_raw(account, id).await?;
         if raw.mime_type == SHORTCUT_MIME {
             let target = raw
@@ -154,17 +165,17 @@ impl DriveClient {
             raw = self.get_raw(account, &target).await?;
         }
         if raw.mime_type == FOLDER_MIME {
-            let mut out = Vec::new();
-            self.walk_folder(account, &raw.id, &sanitize_name(&raw.name), &mut out)
+            let mut outcome = ResolveOutcome { files: Vec::new(), warnings: Vec::new() };
+            self.walk_folder(account, &raw.id, &sanitize_name(&raw.name), &mut outcome)
                 .await?;
-            return Ok(out);
+            return Ok(outcome);
         }
         if raw.mime_type.starts_with("application/vnd.google-apps.") {
             return Err(AppError::Other(
                 "Đây là file Google Docs/Sheets, không phải video".into(),
             ));
         }
-        Ok(vec![raw.into_file("")])
+        Ok(ResolveOutcome { files: vec![raw.into_file("")], warnings: Vec::new() })
     }
 
     async fn walk_folder(
@@ -172,7 +183,7 @@ impl DriveClient {
         account: &str,
         folder_id: &str,
         rel_dir: &str,
-        out: &mut Vec<DriveFile>,
+        out: &mut ResolveOutcome,
     ) -> AppResult<()> {
         // Dùng hàng đợi thay cho đệ quy async
         let mut stack = vec![(folder_id.to_string(), rel_dir.to_string())];
@@ -180,6 +191,7 @@ impl DriveClient {
             let q = format!("'{id}' in parents and trashed = false");
             let fields = format!("nextPageToken,files({FILE_FIELDS})");
             let mut page: Option<String> = None;
+            let (mut items, mut videos, mut non_video) = (0u32, 0u32, 0u32);
             loop {
                 let mut query = vec![
                     ("q", q.as_str()),
@@ -194,17 +206,30 @@ impl DriveClient {
                 }
                 let list: FileList = self.get_json(account, &format!("{API}/files"), &query).await?;
                 for f in list.files {
+                    items += 1;
                     if f.mime_type == FOLDER_MIME {
                         let sub = format!("{dir}/{}", sanitize_name(&f.name));
                         stack.push((f.id, sub));
                     } else if f.mime_type.starts_with("video/") {
-                        out.push(f.into_file(&dir));
+                        videos += 1;
+                        out.files.push(f.into_file(&dir));
+                    } else {
+                        non_video += 1;
                     }
                 }
                 match list.next_page_token {
                     Some(t) => page = Some(t),
                     None => break,
                 }
+            }
+            // Hết "im lặng bỏ qua": folder không ra video nào thì phải nói lý do
+            let name = dir.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("(gốc)");
+            if items == 0 {
+                out.warnings.push(format!("Thư mục “{name}”: không có mục nào"));
+            } else if videos == 0 {
+                out.warnings.push(format!(
+                    "Thư mục “{name}”: 0 video trong {items} mục ({non_video} mục không phải video)"
+                ));
             }
         }
         Ok(())
@@ -292,12 +317,37 @@ impl DriveClient {
     }
 }
 
+/// Reason của 403 từ Drive — userRateLimitExceeded là tạm thời (chờ được),
+/// cannotDownloadFile là vĩnh viễn (quyền chủ sở hữu).
+pub(crate) fn classify_403(body: &str) -> Option<&'static str> {
+    if body.contains("userRateLimitExceeded") {
+        Some("userRateLimitExceeded")
+    } else if body.contains("cannotDownloadFile") {
+        Some("cannotDownloadFile")
+    } else {
+        None
+    }
+}
+
 async fn check(resp: reqwest::Response) -> AppResult<reqwest::Response> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
+    // Đọc header TRƯỚC khi consume body
+    let retry_after = if status.as_u16() == 403 {
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok()) // HTTP-date → None
+    } else {
+        None
+    };
     let body = resp.text().await.unwrap_or_default();
+    let reason = (status.as_u16() == 403)
+        .then(|| classify_403(&body))
+        .flatten()
+        .map(str::to_string);
     let message = match status.as_u16() {
         404 => "Không tìm thấy file, hoặc tài khoản này không có quyền xem".to_string(),
         403 if body.contains("cannotDownloadFile") => {
@@ -307,7 +357,12 @@ async fn check(resp: reqwest::Response) -> AppResult<reqwest::Response> {
             .map(|b| b.error.message)
             .unwrap_or(body),
     };
-    Err(AppError::Drive { status: status.as_u16(), message })
+    Err(AppError::Drive {
+        status: status.as_u16(),
+        message,
+        reason,
+        retry_after,
+    })
 }
 
 /// Lấy ID file/thư mục Drive từ link hoặc ID trần.
@@ -318,7 +373,8 @@ pub fn extract_id(link: &str) -> Option<String> {
         return Some(link.to_string());
     }
     let url = url::Url::parse(link).ok()?;
-    if !url.host_str()?.ends_with("google.com") {
+    let host = url.host_str()?;
+    if host != "google.com" && !host.ends_with(".google.com") {
         return None;
     }
     if let Some((_, id)) = url.query_pairs().find(|(k, _)| k == "id") {
@@ -331,7 +387,8 @@ pub fn extract_id(link: &str) -> Option<String> {
         .filter(|id| is_id(id))
 }
 
-/// Bỏ ký tự không hợp lệ trong tên file trên Windows/macOS
+/// Bỏ ký tự không hợp lệ trong tên file trên Windows/macOS + quy tắc đặt tên Windows:
+/// reserved stems (CON, NUL…) thêm "_", stem tối đa 150 ký tự.
 pub fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -343,10 +400,21 @@ pub fn sanitize_name(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.').to_string();
     if trimmed.is_empty() {
-        "untitled".into()
-    } else {
-        trimmed
+        return "untitled".into();
     }
+    let (stem, ext) = match trimmed.rfind('.') {
+        Some(i) if i > 0 => (&trimmed[..i], &trimmed[i..]),
+        _ => (trimmed.as_str(), ""),
+    };
+    const RESERVED: [&str; 18] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+    ];
+    let mut stem: String = stem.chars().take(150).collect();
+    if RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r)) {
+        stem.push('_');
+    }
+    format!("{stem}{ext}")
 }
 
 #[cfg(test)]
@@ -367,6 +435,41 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4");
         assert_eq!(sanitize_name("  ..  "), "untitled");
+    }
+
+    #[test]
+    fn sanitize_windows_rules() {
+        assert_eq!(sanitize_name("CON.mp4"), "CON_.mp4");
+        assert_eq!(sanitize_name("nul"), "nul_");
+        assert_eq!(sanitize_name("com1"), "com1_"); // case-insensitive stem
+        assert_eq!(
+            sanitize_name(&format!("{}.mp4", "x".repeat(300))),
+            format!("{}.mp4", "x".repeat(150))
+        );
+        assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4"); // regression cũ
+        assert_eq!(sanitize_name("  ..  "), "untitled"); // regression cũ
+    }
+
+    #[test]
+    fn classifies_403_reasons() {
+        assert_eq!(
+            classify_403(r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#),
+            Some("userRateLimitExceeded")
+        );
+        assert_eq!(
+            classify_403(r#"{"error":{"errors":[{"reason":"cannotDownloadFile"}]}}"#),
+            Some("cannotDownloadFile")
+        );
+        assert_eq!(classify_403("other body"), None);
+    }
+
+    #[test]
+    fn host_check_rejects_lookalike_domains() {
+        let id = "1Yx0Il3fo83N9P-4g6jUbJ83LBuoQ9bLY";
+        assert!(extract_id(&format!("https://drive.google.com/file/d/{id}/view")).is_some());
+        assert!(extract_id(&format!("https://docs.google.com/file/d/{id}/view")).is_some());
+        assert_eq!(extract_id(&format!("https://evilgoogle.com/file/d/{id}/view")), None);
+        assert_eq!(extract_id(&format!("https://notgoogle.com.evil.tld/d/{id}")), None);
     }
 
     #[tokio::test]

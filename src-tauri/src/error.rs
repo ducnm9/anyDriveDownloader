@@ -9,7 +9,14 @@ pub enum AppError {
     #[error("Đăng nhập thất bại: {0}")]
     Auth(String),
     #[error("Google Drive trả lỗi {status}: {message}")]
-    Drive { status: u16, message: String },
+    Drive {
+        status: u16,
+        message: String,
+        /// reason Google gửi kèm 403 (vd: userRateLimitExceeded)
+        reason: Option<String>,
+        /// giá trị header Retry-After (giây)
+        retry_after: Option<u64>,
+    },
     #[error("Không tìm thấy công việc {0}")]
     JobNotFound(String),
     #[error("Đã huỷ")]
@@ -40,7 +47,11 @@ impl AppError {
                     || e.is_body()
                     || e.is_decode()
             }
-            AppError::Drive { status, .. } => *status == 429 || *status >= 500,
+            AppError::Drive { status, reason, .. } => {
+                *status == 429
+                    || *status >= 500
+                    || (*status == 403 && reason.as_deref() == Some("userRateLimitExceeded"))
+            }
             AppError::Io(_) => false,
             _ => false,
         }
@@ -55,3 +66,21 @@ impl Serialize for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    #[test]
+    fn retryable_by_reason() {
+        let d = |reason: Option<&str>| AppError::Drive {
+            status: 403,
+            message: "x".into(),
+            reason: reason.map(str::to_string),
+            retry_after: None,
+        };
+        assert!(d(Some("userRateLimitExceeded")).is_retryable());
+        assert!(!d(Some("cannotDownloadFile")).is_retryable());
+        assert!(!d(None).is_retryable());
+    }
+}

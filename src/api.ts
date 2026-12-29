@@ -19,6 +19,17 @@ export interface DriveFile {
 export interface ResolveResult {
   files: DriveFile[];
   errors: { link: string; message: string }[];
+  warnings: string[];
+}
+
+export interface SkippedFile {
+  name: string;
+  reason: string;
+}
+
+export interface EnqueueResult {
+  jobs: Job[];
+  skipped: SkippedFile[];
 }
 
 export type JobStatus =
@@ -72,15 +83,17 @@ export const api = {
   resolve: (account: string, text: string) =>
     invoke<ResolveResult>("resolve_links", { account, text }),
   enqueue: (account: string, files: DriveFile[], destDir: string) =>
-    invoke<Job[]>("enqueue", { account, files, destDir }),
+    invoke<EnqueueResult>("enqueue", { account, files, destDir }),
   jobs: () => invoke<Job[]>("list_jobs"),
   pause: (id: string) => invoke<void>("pause_job", { id }),
   resume: (id: string) => invoke<void>("resume_job", { id }),
   remove: (id: string) => invoke<void>("remove_job", { id }),
   clearFinished: () => invoke<void>("clear_finished"),
   reveal: (path: string) => invoke<void>("reveal_path", { path }),
-  downloadViaViewer: (account: string, fileId: string, name: string, destDir: string) =>
-    invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir }),
+  downloadViaViewer: (account: string, fileId: string, name: string, destDir: string, relDir: string) =>
+    invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir, relDir }),
+  downloadFileSmart: (account: string, fileId: string, name: string, destDir: string, relDir: string) =>
+    invoke<ViewerDownload>("download_file_smart", { account, fileId, name, destDir, relDir }),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>

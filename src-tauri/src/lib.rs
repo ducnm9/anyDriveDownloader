@@ -4,11 +4,14 @@ mod db;
 mod download;
 mod drive;
 mod error;
+mod playback;
 mod viewer;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
 use crate::auth::Auth;
@@ -29,6 +32,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_window_state::Builder::new().build())
+        // Đóng cửa sổ → ẩn xuống tray; thoát hẳn bằng menu tray "Thoát"
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -44,8 +56,41 @@ pub fn run() {
             let auth = Arc::new(Auth::from_env(http.clone()));
             let drive = Arc::new(DriveClient::new(http, Arc::clone(&auth)));
             let downloader = Downloader::new(app.handle().clone(), Arc::clone(&db), Arc::clone(&drive));
+
+            let show = MenuItem::with_id(app, "show", "Hiện app", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "pause-all", "Tạm dừng tất cả", true, None::<&str>)?;
+            let resume = MenuItem::with_id(app, "resume-all", "Tiếp tục tất cả", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &pause, &resume, &sep, &quit])?;
+            let tray = TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().ok_or("thiếu icon cửa sổ")?)
+                .tooltip("Drive Downloader")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "pause-all" => {
+                        let n = app.state::<AppState>().downloader.pause_all().unwrap_or(0);
+                        tracing::info!("tạm dừng {n} job từ tray");
+                    }
+                    "resume-all" => {
+                        let n = app.state::<AppState>().downloader.resume_all().unwrap_or(0);
+                        tracing::info!("tiếp tục {n} job từ tray");
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            downloader.set_tray(tray);
+
             // Tiếp tục các video còn dở từ lần chạy trước
             downloader.pump();
+            downloader.update_tray();
 
             app.manage(AppState { auth, drive, db, downloader });
             Ok(())
@@ -63,6 +108,7 @@ pub fn run() {
             commands::clear_finished,
             commands::reveal_path,
             commands::download_via_viewer,
+            commands::download_file_smart,
             commands::get_settings,
             commands::set_settings,
         ])
