@@ -206,10 +206,11 @@ fn pick_dest(db: &Db, dir: &Path, name: &str, size: u64) -> AppResult<PathBuf> {
 }
 
 /// Fold các segment khác rỗng của `rel_dir` (kiểu "Bai giang/Ky 1") vào thư mục gốc.
+/// Lọc cả `.`/`..` — `rel_dir` đi từ command arg (IPC), không tin (`..` thoát khỏi dest_dir).
 fn rel_base(base: &Path, rel_dir: &str) -> PathBuf {
     rel_dir
         .split('/')
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
         .fold(base.to_path_buf(), |p, s| p.join(s))
 }
 
@@ -489,6 +490,14 @@ mod tests {
         assert_eq!(rel_base(base, "Bai giang"), base.join("Bai giang"));
         assert_eq!(rel_base(base, "A//B/"), base.join("A").join("B"));
         assert_eq!(rel_base(base, "  "), base.join("  ")); // chỉ segment Rỗng mới lọc — giữ nguyên ngữ nghĩa dòng 118 cũ
+    }
+
+    #[test]
+    fn rel_base_blocks_traversal() {
+        let base = Path::new("/tmp/dest");
+        assert_eq!(rel_base(base, "../../x"), base.join("x")); // .. bị lọc, không thoát ra ngoài
+        assert_eq!(rel_base(base, "a/../../b"), base.join("a").join("b"));
+        assert_eq!(rel_base(base, "a/./b"), base.join("a").join("b"));
     }
 
     #[test]

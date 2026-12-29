@@ -41,6 +41,18 @@ enum Outcome {
     Skipped,
 }
 
+/// Reporter sống đến khi `run` kết thúc — cancel tại mọi exit path.
+/// Không có guard, các `?` giữa vòng retry (done_chunks, md5, clear_chunks)
+/// return mà không cancel → task zombie tiếp tục emit status Downloading
+/// đè lên Done/Error/Skipped trên UI.
+struct ReporterGuard(CancellationToken);
+
+impl Drop for ReporterGuard {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub struct Downloader {
     app: AppHandle,
     db: Arc<Db>,
@@ -258,7 +270,7 @@ impl Downloader {
         file.set_len(job.size).await?;
         drop(file);
 
-        // Reporter跨度 cả vòng retry — đọc counter qua Arc
+        // Reporter trải cả vòng retry — đọc counter qua Arc
         let counter = Arc::new(AtomicU64::new(0));
         let reporter = {
             let counter = Arc::clone(&counter);
@@ -293,6 +305,7 @@ impl Downloader {
             (stop, handle)
         };
         let mut reporter_handle = Some(reporter.1);
+        let _reporter_guard = ReporterGuard(reporter.0.clone());
 
         for attempt in 0..MAX_MD5_ATTEMPTS {
             let done = self.db.done_chunks(&job.id)?;
@@ -499,6 +512,18 @@ mod tests {
         assert!(checksum_retry_allowed(0, 2));
         assert!(!checksum_retry_allowed(1, 2)); // attempt 1 là lần 2 → hết lượt
         assert_eq!(MAX_MD5_ATTEMPTS, 2);
+    }
+
+    #[test]
+    fn reporter_guard_cancels_on_drop() {
+        let parent = tokio_util::sync::CancellationToken::new();
+        let token = parent.child_token();
+        {
+            let _guard = super::ReporterGuard(token.clone());
+            assert!(!token.is_cancelled());
+        }
+        assert!(token.is_cancelled());
+        assert!(!parent.is_cancelled()); // chỉ dừng reporter, không dừng job
     }
 
     #[test]
