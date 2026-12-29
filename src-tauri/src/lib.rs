@@ -4,6 +4,7 @@ mod db;
 mod download;
 mod drive;
 mod error;
+mod playback;
 mod viewer;
 
 use std::sync::Arc;

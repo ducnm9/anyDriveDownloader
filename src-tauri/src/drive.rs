@@ -15,7 +15,7 @@ const FILE_FIELDS: &str =
     "id,name,mimeType,size,md5Checksum,capabilities/canDownload,shortcutDetails/targetId";
 /// Google Video Streaming (gvs) trả 403 với User-Agent không phải trình duyệt khi tải URL
 /// `videoplayback` đã ký mà trình xem Drive vừa bắt được. Gửi UA Chrome khi request stream.
-const STREAM_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+pub(crate) const STREAM_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
 /// File đã xác minh, gửi cho frontend để xem trước
@@ -314,7 +314,7 @@ impl DriveClient {
 
 /// Reason của 403 từ Drive — userRateLimitExceeded là tạm thời (chờ được),
 /// cannotDownloadFile là vĩnh viễn (quyền chủ sở hữu).
-fn classify_403(body: &str) -> Option<&'static str> {
+pub(crate) fn classify_403(body: &str) -> Option<&'static str> {
     if body.contains("userRateLimitExceeded") {
         Some("userRateLimitExceeded")
     } else if body.contains("cannotDownloadFile") {
