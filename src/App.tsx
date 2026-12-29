@@ -134,6 +134,7 @@ export default function App() {
       const r = await api.resolve(account, links);
       setPreview(r.files);
       setResolveErrors(r.errors);
+      if (r.warnings.length) notify(r.warnings.join(" "), "warn");
     });
 
   const start = () =>
@@ -144,7 +145,15 @@ export default function App() {
         return;
       }
       const allowed = preview.filter((f) => f.canDownload);
-      await api.enqueue(account, allowed, dir);
+      const res = await api.enqueue(account, allowed, dir);
+      notify(
+        res.skipped.length
+          ? `Đã thêm ${res.jobs.length} video, bỏ qua ${res.skipped.length}: ${res.skipped
+              .map((s) => `${s.name} (${s.reason})`)
+              .join(", ")}`
+          : `Đã thêm ${res.jobs.length} video vào hàng đợi.`,
+        res.skipped.length ? "warn" : "info",
+      );
       setPreview([]);
       setLinks("");
       await refreshJobs();
@@ -168,7 +177,7 @@ export default function App() {
     });
 
   const lineCount = useMemo(
-    () => new Set(links.split(/\s+/).filter((l) => l.startsWith("http"))).size,
+    () => new Set(links.split(/\s+/).filter(Boolean)).size,
     [links],
   );
   const downloadable = preview.filter((f) => f.canDownload).length;
@@ -376,7 +385,15 @@ export default function App() {
                     <td>{speed ? `${fmtBytes(speed)}/s` : "—"}</td>
                     <td>{speed ? fmtEta(j.size - j.downloaded, speed) : "—"}</td>
                     <td>
-                      <span className={`tag s-${j.status}`} title={j.error ?? ""}>
+                      <span
+                        className={`tag s-${j.status}`}
+                        title={
+                          j.error ??
+                          (j.status === "skipped"
+                            ? "Đã có file cùng dung lượng tại đích — bỏ qua, không tải lại"
+                            : "")
+                        }
+                      >
                         {STATUS_LABEL[j.status]}
                       </span>
                     </td>

@@ -19,6 +19,17 @@ export interface DriveFile {
 export interface ResolveResult {
   files: DriveFile[];
   errors: { link: string; message: string }[];
+  warnings: string[];
+}
+
+export interface SkippedFile {
+  name: string;
+  reason: string;
+}
+
+export interface EnqueueResult {
+  jobs: Job[];
+  skipped: SkippedFile[];
 }
 
 export type JobStatus =
@@ -72,7 +83,7 @@ export const api = {
   resolve: (account: string, text: string) =>
     invoke<ResolveResult>("resolve_links", { account, text }),
   enqueue: (account: string, files: DriveFile[], destDir: string) =>
-    invoke<Job[]>("enqueue", { account, files, destDir }),
+    invoke<EnqueueResult>("enqueue", { account, files, destDir }),
   jobs: () => invoke<Job[]>("list_jobs"),
   pause: (id: string) => invoke<void>("pause_job", { id }),
   resume: (id: string) => invoke<void>("resume_job", { id }),

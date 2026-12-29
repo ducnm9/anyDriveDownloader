@@ -33,6 +33,12 @@ pub struct DriveFile {
     pub rel_dir: String,
 }
 
+/// Kết quả resolve một link: danh sách file + cảnh báo (thư mục rỗng / 0 video…).
+pub struct ResolveOutcome {
+    pub files: Vec<DriveFile>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawFile {
@@ -143,7 +149,7 @@ impl DriveClient {
     }
 
     /// Đọc một link: file → 1 mục, thư mục → toàn bộ video bên trong (đệ quy).
-    pub async fn resolve(&self, account: &str, id: &str) -> AppResult<Vec<DriveFile>> {
+    pub async fn resolve(&self, account: &str, id: &str) -> AppResult<ResolveOutcome> {
         let mut raw = self.get_raw(account, id).await?;
         if raw.mime_type == SHORTCUT_MIME {
             let target = raw
@@ -154,17 +160,17 @@ impl DriveClient {
             raw = self.get_raw(account, &target).await?;
         }
         if raw.mime_type == FOLDER_MIME {
-            let mut out = Vec::new();
-            self.walk_folder(account, &raw.id, &sanitize_name(&raw.name), &mut out)
+            let mut outcome = ResolveOutcome { files: Vec::new(), warnings: Vec::new() };
+            self.walk_folder(account, &raw.id, &sanitize_name(&raw.name), &mut outcome)
                 .await?;
-            return Ok(out);
+            return Ok(outcome);
         }
         if raw.mime_type.starts_with("application/vnd.google-apps.") {
             return Err(AppError::Other(
                 "Đây là file Google Docs/Sheets, không phải video".into(),
             ));
         }
-        Ok(vec![raw.into_file("")])
+        Ok(ResolveOutcome { files: vec![raw.into_file("")], warnings: Vec::new() })
     }
 
     async fn walk_folder(
@@ -172,7 +178,7 @@ impl DriveClient {
         account: &str,
         folder_id: &str,
         rel_dir: &str,
-        out: &mut Vec<DriveFile>,
+        out: &mut ResolveOutcome,
     ) -> AppResult<()> {
         // Dùng hàng đợi thay cho đệ quy async
         let mut stack = vec![(folder_id.to_string(), rel_dir.to_string())];
@@ -180,6 +186,7 @@ impl DriveClient {
             let q = format!("'{id}' in parents and trashed = false");
             let fields = format!("nextPageToken,files({FILE_FIELDS})");
             let mut page: Option<String> = None;
+            let (mut items, mut videos, mut non_video) = (0u32, 0u32, 0u32);
             loop {
                 let mut query = vec![
                     ("q", q.as_str()),
@@ -194,17 +201,30 @@ impl DriveClient {
                 }
                 let list: FileList = self.get_json(account, &format!("{API}/files"), &query).await?;
                 for f in list.files {
+                    items += 1;
                     if f.mime_type == FOLDER_MIME {
                         let sub = format!("{dir}/{}", sanitize_name(&f.name));
                         stack.push((f.id, sub));
                     } else if f.mime_type.starts_with("video/") {
-                        out.push(f.into_file(&dir));
+                        videos += 1;
+                        out.files.push(f.into_file(&dir));
+                    } else {
+                        non_video += 1;
                     }
                 }
                 match list.next_page_token {
                     Some(t) => page = Some(t),
                     None => break,
                 }
+            }
+            // Hết "im lặng bỏ qua": folder không ra video nào thì phải nói lý do
+            let name = dir.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("(gốc)");
+            if items == 0 {
+                out.warnings.push(format!("Thư mục “{name}”: không có mục nào"));
+            } else if videos == 0 {
+                out.warnings.push(format!(
+                    "Thư mục “{name}”: 0 video trong {items} mục ({non_video} mục không phải video)"
+                ));
             }
         }
         Ok(())
@@ -318,7 +338,8 @@ pub fn extract_id(link: &str) -> Option<String> {
         return Some(link.to_string());
     }
     let url = url::Url::parse(link).ok()?;
-    if !url.host_str()?.ends_with("google.com") {
+    let host = url.host_str()?;
+    if host != "google.com" && !host.ends_with(".google.com") {
         return None;
     }
     if let Some((_, id)) = url.query_pairs().find(|(k, _)| k == "id") {
@@ -367,6 +388,15 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4");
         assert_eq!(sanitize_name("  ..  "), "untitled");
+    }
+
+    #[test]
+    fn host_check_rejects_lookalike_domains() {
+        let id = "1Yx0Il3fo83N9P-4g6jUbJ83LBuoQ9bLY";
+        assert!(extract_id(&format!("https://drive.google.com/file/d/{id}/view")).is_some());
+        assert!(extract_id(&format!("https://docs.google.com/file/d/{id}/view")).is_some());
+        assert_eq!(extract_id(&format!("https://evilgoogle.com/file/d/{id}/view")), None);
+        assert_eq!(extract_id(&format!("https://notgoogle.com.evil.tld/d/{id}")), None);
     }
 
     #[tokio::test]
