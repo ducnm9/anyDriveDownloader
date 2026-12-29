@@ -115,7 +115,7 @@ pub fn enqueue(
         if state.db.has_active_job(&f.id, &dest_dir)? {
             continue;
         }
-        let dir = f.rel_dir.split('/').filter(|s| !s.is_empty()).fold(base.clone(), |p, s| p.join(s));
+        let dir = rel_base(&base, &f.rel_dir);
         let dest = pick_dest(&state.db, &dir, &sanitize_name(&f.name), size)?;
         let job = Job {
             id: uuid::Uuid::new_v4().to_string(),
@@ -158,6 +158,14 @@ fn pick_dest(db: &Db, dir: &Path, name: &str, size: u64) -> AppResult<PathBuf> {
         }
     }
     unreachable!()
+}
+
+/// Fold các segment khác rỗng của `rel_dir` (kiểu "Bai giang/Ky 1") vào thư mục gốc.
+fn rel_base(base: &Path, rel_dir: &str) -> PathBuf {
+    rel_dir
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .fold(base.to_path_buf(), |p, s| p.join(s))
 }
 
 #[tauri::command]
@@ -236,6 +244,7 @@ pub async fn download_via_viewer(
     file_id: String,
     name: String,
     dest_dir: String,
+    rel_dir: String,
     state: State<'_, AppState>,
 ) -> AppResult<ViewerDownload> {
     let viewer_url = drive_preview_url(&file_id)?;
@@ -261,7 +270,7 @@ pub async fn download_via_viewer(
     .await?;
     let size = state.drive.probe_stream(&url).await?;
 
-    let base = PathBuf::from(&dest_dir);
+    let base = rel_base(&PathBuf::from(&dest_dir), &rel_dir);
     std::fs::create_dir_all(&base)?;
     let file_name = viewer_filename(&name);
     let dest = pick_dest(&state.db, &base, &file_name, size)?;
@@ -300,7 +309,17 @@ pub fn set_settings(settings: Settings, state: State<'_, AppState>) -> AppResult
 
 #[cfg(test)]
 mod tests {
-    use super::{drive_preview_url, viewer_filename};
+    use super::{drive_preview_url, rel_base, viewer_filename};
+    use std::path::Path;
+
+    #[test]
+    fn rel_base_folds_non_empty_segments() {
+        let base = Path::new("/tmp/dest");
+        assert_eq!(rel_base(base, ""), base);
+        assert_eq!(rel_base(base, "Bai giang"), base.join("Bai giang"));
+        assert_eq!(rel_base(base, "A//B/"), base.join("A").join("B"));
+        assert_eq!(rel_base(base, "  "), base.join("  ")); // chỉ segment Rỗng mới lọc — giữ nguyên ngữ nghĩa dòng 118 cũ
+    }
 
     #[test]
     fn builds_preview_url_for_valid_id() {

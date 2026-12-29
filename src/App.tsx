@@ -160,7 +160,7 @@ export default function App() {
       notify(
         "Đang mở Chrome để bắt luồng video… Nếu được yêu cầu hãy đăng nhập Google trong cửa sổ vừa mở, rồi bấm Play nếu video chưa tự phát.",
       );
-      const res = await api.downloadViaViewer(account, file.id, file.name, dir);
+      const res = await api.downloadViaViewer(account, file.id, file.name, dir, file.relDir);
       notify(
         `Đã bắt được luồng ${res.quality} và thêm “${res.job.name}” vào hàng đợi tải (${fmtBytes(res.job.size)}).`,
       );

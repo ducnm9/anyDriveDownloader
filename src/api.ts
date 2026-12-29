@@ -79,8 +79,8 @@ export const api = {
   remove: (id: string) => invoke<void>("remove_job", { id }),
   clearFinished: () => invoke<void>("clear_finished"),
   reveal: (path: string) => invoke<void>("reveal_path", { path }),
-  downloadViaViewer: (account: string, fileId: string, name: string, destDir: string) =>
-    invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir }),
+  downloadViaViewer: (account: string, fileId: string, name: string, destDir: string, relDir: string) =>
+    invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir, relDir }),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>
