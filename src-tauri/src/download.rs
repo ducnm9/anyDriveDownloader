@@ -20,6 +20,8 @@ use crate::drive::DriveClient;
 use crate::error::{AppError, AppResult};
 
 const MAX_RETRIES: u32 = 5;
+/// MD5 lệch: tối đa N lượt thử (lần đầu + 1 lần tải lại từ đầu)
+const MAX_MD5_ATTEMPTS: u32 = 2;
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Serialize)]
@@ -175,13 +177,8 @@ impl Downloader {
         file.set_len(job.size).await?;
         drop(file);
 
-        let done = self.db.done_chunks(&job.id)?;
-        let chunk_len = |i: u64| (job.size - i * chunk).min(chunk);
-        let already: u64 = done.iter().map(|&i| chunk_len(i)).sum();
-        let counter = Arc::new(AtomicU64::new(already));
-        let pending: Vec<u64> = (0..total_chunks).filter(|i| !done.contains(i)).collect();
-
-        // Báo tiến độ định kỳ
+        // Reporter跨度 cả vòng retry — đọc counter qua Arc
+        let counter = Arc::new(AtomicU64::new(0));
         let reporter = {
             let counter = Arc::clone(&counter);
             let app = self.app.clone();
@@ -214,45 +211,78 @@ impl Downloader {
             });
             (stop, handle)
         };
+        let mut reporter_handle = Some(reporter.1);
 
-        let result = stream::iter(pending)
-            .map(|idx| {
-                let counter = Arc::clone(&counter);
-                let part = part.clone();
-                async move {
-                    let start = idx * chunk;
-                    let end = start + chunk_len(idx) - 1;
-                    self.fetch_chunk_with_retry(job, &part, start, end, &counter, token).await?;
-                    self.db.mark_chunk(&job.id, idx)
+        for attempt in 0..MAX_MD5_ATTEMPTS {
+            let done = self.db.done_chunks(&job.id)?;
+            let chunk_len = |i: u64| (job.size - i * chunk).min(chunk);
+            let already: u64 = done.iter().map(|&i| chunk_len(i)).sum();
+            counter.store(already, Ordering::Relaxed);
+            let pending: Vec<u64> = (0..total_chunks).filter(|i| !done.contains(i)).collect();
+
+            let result = stream::iter(pending)
+                .map(|idx| {
+                    let counter = Arc::clone(&counter);
+                    let part = part.clone();
+                    async move {
+                        let start = idx * chunk;
+                        let end = start + chunk_len(idx) - 1;
+                        self.fetch_chunk_with_retry(job, &part, start, end, &counter, token).await?;
+                        self.db.mark_chunk(&job.id, idx)
+                    }
+                })
+                .buffer_unordered(settings.connections_per_file as usize)
+                .try_collect::<Vec<()>>()
+                .await;
+
+            if result.is_err() || token.is_cancelled() {
+                reporter.0.cancel();
+                if let Some(h) = reporter_handle.take() {
+                    let _ = h.await;
                 }
-            })
-            .buffer_unordered(settings.connections_per_file as usize)
-            .try_collect::<Vec<()>>()
-            .await;
+                let _ = self.db.set_downloaded(&job.id, counter.load(Ordering::Relaxed));
+                result?;
+                if token.is_cancelled() {
+                    return Err(AppError::Cancelled);
+                }
+            }
 
-        reporter.0.cancel();
-        let _ = reporter.1.await;
-        let _ = self.db.set_downloaded(&job.id, counter.load(Ordering::Relaxed));
-        result?;
+            // Kiểm tra MD5 (Drive trả md5Checksum cho file nhị phân)
+            let mismatch = if let Some(expected) = &job.md5 {
+                let _ = self.db.set_status(&job.id, JobStatus::Verifying, None);
+                self.emit_status(&job.id, JobStatus::Verifying, None);
+                let path = part.clone();
+                let actual = tokio::task::spawn_blocking(move || md5_file(&path))
+                    .await
+                    .map_err(|e| AppError::Other(e.to_string()))??;
+                !actual.eq_ignore_ascii_case(expected)
+            } else {
+                false
+            };
 
-        if token.is_cancelled() {
-            return Err(AppError::Cancelled);
-        }
-
-        // Kiểm tra MD5 (Drive trả md5Checksum cho file nhị phân)
-        if let Some(expected) = &job.md5 {
-            let _ = self.db.set_status(&job.id, JobStatus::Verifying, None);
-            self.emit_status(&job.id, JobStatus::Verifying, None);
-            let path = part.clone();
-            let actual = tokio::task::spawn_blocking(move || md5_file(&path))
-                .await
-                .map_err(|e| AppError::Other(e.to_string()))??;
-            if !actual.eq_ignore_ascii_case(expected) {
-                self.db.clear_chunks(&job.id)?;
-                let _ = tokio::fs::remove_file(&part).await;
+            if mismatch {
+                // shortcut: không xoá .part — clear_chunks khiến mọi khúc tải lại,
+                // fetch_chunk mở + ghi đè tại chỗ nên file được phủ trọn.
+                if checksum_retry_allowed(attempt, MAX_MD5_ATTEMPTS) {
+                    tracing::warn!(job = %job.id, attempt, "MD5 lệch — tải lại từ đầu");
+                    self.db.clear_chunks(&job.id)?;
+                    continue;
+                }
+                reporter.0.cancel();
+                if let Some(h) = reporter_handle.take() {
+                    let _ = h.await;
+                }
+                let _ = self.db.set_downloaded(&job.id, counter.load(Ordering::Relaxed));
                 return Err(AppError::ChecksumMismatch);
             }
+            break;
         }
+
+        reporter.0.cancel();
+        if let Some(h) = reporter_handle.take() {
+            let _ = h.await;
+        }
+        let _ = self.db.set_downloaded(&job.id, counter.load(Ordering::Relaxed));
 
         tokio::fs::rename(&part, &dest).await?;
         Ok(Outcome::Done)
@@ -363,6 +393,11 @@ fn md5_file(path: &Path) -> AppResult<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Còn lượt tải lại khi MD5 lệch không? (attempt 0 của max 2 → còn)
+pub fn checksum_retry_allowed(attempt: u32, max: u32) -> bool {
+    attempt + 1 < max
+}
+
 /// Backoff mũ 2 có jitter; respect `Retry-After` của máy chủ (clamp 1–64s), trần 64s.
 pub fn retry_delay(attempt: u32, retry_after_secs: Option<u64>, jitter_ms: u64) -> Duration {
     const CAP_MS: u64 = 64_000;
@@ -375,8 +410,15 @@ pub fn retry_delay(attempt: u32, retry_after_secs: Option<u64>, jitter_ms: u64) 
 
 #[cfg(test)]
 mod tests {
-    use super::retry_delay;
+    use super::{checksum_retry_allowed, retry_delay, MAX_MD5_ATTEMPTS};
     use std::time::Duration;
+
+    #[test]
+    fn checksum_retry_cap() {
+        assert!(checksum_retry_allowed(0, 2));
+        assert!(!checksum_retry_allowed(1, 2)); // attempt 1 là lần 2 → hết lượt
+        assert_eq!(MAX_MD5_ATTEMPTS, 2);
+    }
 
     #[test]
     fn retry_delay_rules() {
