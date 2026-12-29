@@ -180,6 +180,12 @@ export default function App() {
     () => new Set(links.split(/\s+/).filter(Boolean)).size,
     [links],
   );
+  const active = useMemo(() => {
+    const running = jobs.filter((j) => j.status === "downloading");
+    const speed = running.reduce((s, j) => s + (speeds[j.id] ?? 0), 0);
+    const remaining = running.reduce((s, j) => s + Math.max(0, j.size - j.downloaded), 0);
+    return { n: running.length, speed, remaining };
+  }, [jobs, speeds]);
   const downloadable = preview.filter((f) => f.canDownload).length;
 
   return (
@@ -347,6 +353,11 @@ export default function App() {
       <section className="card">
         <div className="row">
           <h2>Tiến độ tải</h2>
+          {active.n > 0 && (
+            <span className="muted">
+              ⬇ {fmtBytes(active.speed)}/s · còn ~{fmtEta(active.remaining, active.speed)} · {active.n} video
+            </span>
+          )}
           <button className="ghost" onClick={() => api.clearFinished().then(refreshJobs)}>
             Xoá mục đã xong
           </button>
