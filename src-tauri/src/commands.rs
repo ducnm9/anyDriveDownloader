@@ -14,6 +14,7 @@ use crate::db::{Db, Job, JobStatus, Settings};
 use crate::download::Downloader;
 use crate::drive::{extract_id, sanitize_name, DriveClient, DriveFile};
 use crate::error::{AppError, AppResult};
+use crate::playback::PlaybackStream;
 
 pub struct AppState {
     pub auth: Arc<Auth>,
@@ -315,16 +316,33 @@ pub async fn download_via_viewer(
     )
     .await?;
     let size = state.drive.probe_stream(&url).await?;
+    finish_job(
+        &state, &account, &file_id, &name, &dest_dir, &rel_dir, size, url, &quality,
+    )
+}
 
-    let base = rel_base(&PathBuf::from(&dest_dir), &rel_dir);
+/// Dựng job từ stream URL đã có — dùng chung cho cả 3 tầng của download_file_smart.
+#[allow(clippy::too_many_arguments)]
+fn finish_job(
+    state: &AppState,
+    account: &str,
+    file_id: &str,
+    name: &str,
+    dest_dir: &str,
+    rel_dir: &str,
+    size: u64,
+    url: String,
+    quality: &str,
+) -> AppResult<ViewerDownload> {
+    let base = rel_base(&PathBuf::from(dest_dir), rel_dir);
     std::fs::create_dir_all(&base)?;
-    let file_name = viewer_filename(&name);
-    let dest = pick_dest(&state.db, &base, &file_name, size)?;
+    let file_name = viewer_filename(name);
+    let dest = pick_dest(state.db.as_ref(), &base, &file_name, size)?;
     let settings = state.db.settings()?;
     let job = Job {
         id: uuid::Uuid::new_v4().to_string(),
-        account,
-        file_id,
+        account: account.into(),
+        file_id: file_id.into(),
         name: file_name,
         size,
         md5: None,
@@ -337,7 +355,111 @@ pub async fn download_via_viewer(
     };
     state.db.insert_job(&job)?;
     state.downloader.pump();
-    Ok(ViewerDownload { job, quality })
+    Ok(ViewerDownload {
+        job,
+        quality: quality.into(),
+    })
+}
+
+/// Chọn luồng từ response /playback: progressive (filemuxed) trước —
+/// adaptive chỉ có video thuần, tải một mình sẽ mất tiếng.
+async fn job_from_streams(
+    state: &AppState,
+    account: &str,
+    file_id: &str,
+    name: &str,
+    dest_dir: &str,
+    rel_dir: &str,
+    streams: Vec<PlaybackStream>,
+) -> AppResult<ViewerDownload> {
+    let stream = streams
+        .iter()
+        .find(|s| s.progressive)
+        .or(streams.first())
+        .expect("parse_streams không trả về danh sách rỗng");
+    let size = match stream.content_length {
+        Some(n) => n,
+        None => state.drive.probe_stream(&stream.url).await?,
+    };
+    finish_job(
+        state,
+        account,
+        file_id,
+        name,
+        dest_dir,
+        rel_dir,
+        size,
+        stream.url.clone(),
+        &format!("{}p", stream.height),
+    )
+}
+
+/// Tải video chỉ-xem theo 3 tầng, tầng nào được thì dừng:
+/// 1. Gọi thẳng endpoint `/playback` (video public — không cần trình duyệt).
+/// 2. Kèm cookie web-login export từ profile Chrome của app.
+/// 3. CDP: mở Chrome, tự phát, bắt phản hồi `/playback` (hành vi cũ).
+#[tauri::command]
+pub async fn download_file_smart(
+    app: tauri::AppHandle,
+    account: String,
+    file_id: String,
+    name: String,
+    dest_dir: String,
+    rel_dir: String,
+    state: State<'_, AppState>,
+) -> AppResult<ViewerDownload> {
+    let viewer_url = drive_preview_url(&file_id)?;
+    if dest_dir.trim().is_empty() {
+        return Err(AppError::Other("Hãy chọn thư mục lưu trước khi tải".into()));
+    }
+    if state.db.has_active_job(&file_id, &dest_dir)? {
+        return Err(AppError::Other(
+            "File này đã có trong hàng đợi tải (hoặc đang tải dở)".into(),
+        ));
+    }
+    let profile_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Other(format!("không lấy được thư mục dữ liệu app: {e}")))?
+        .join("chrome-profile");
+
+    // Tier 1: endpoint /playback trực tiếp, không cookie
+    if let Ok(streams) =
+        crate::playback::fetch_playback(&state.drive.http(), &file_id, None, None).await
+    {
+        tracing::info!(tier = 1, file_id = %file_id, "viewer tier");
+        return job_from_streams(&state, &account, &file_id, &name, &dest_dir, &rel_dir, streams).await;
+    }
+
+    // Tier 2: cookie web-login từ profile Chrome (video share trong account)
+    if let Ok(cookie) = crate::viewer::export_cookies(&profile_dir).await {
+        if !cookie.is_empty() {
+            if let Ok(streams) = crate::playback::fetch_playback(
+                &state.drive.http(),
+                &file_id,
+                None,
+                Some(&cookie),
+            )
+            .await
+            {
+                tracing::info!(tier = 2, file_id = %file_id, "viewer tier");
+                return job_from_streams(&state, &account, &file_id, &name, &dest_dir, &rel_dir, streams).await;
+            }
+        }
+    }
+
+    // Tier 3: CDP — mở Chrome, video tự phát, bắt phản hồi /playback
+    tracing::info!(tier = 3, file_id = %file_id, "viewer tier");
+    let (quality, url) = crate::viewer::capture_stream(
+        &profile_dir,
+        &viewer_url,
+        Duration::from_secs(180),
+    )
+    .await?;
+    let size = state.drive.probe_stream(&url).await?;
+    finish_job(
+        &state, &account, &file_id, &name, &dest_dir, &rel_dir, size, url, &quality,
+    )
 }
 
 #[tauri::command]

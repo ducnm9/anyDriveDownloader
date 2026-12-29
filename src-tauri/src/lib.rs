@@ -108,6 +108,7 @@ pub fn run() {
             commands::clear_finished,
             commands::reveal_path,
             commands::download_via_viewer,
+            commands::download_file_smart,
             commands::get_settings,
             commands::set_settings,
         ])

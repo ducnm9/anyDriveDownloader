@@ -106,6 +106,11 @@ impl DriveClient {
         Self { http, auth }
     }
 
+    /// Client dùng chung cho các lời gọi ngoài Drive API (endpoint /playback).
+    pub fn http(&self) -> reqwest::Client {
+        self.http.clone()
+    }
+
     /// Gửi GET có xác thực; gặp 401 thì làm mới token và thử lại một lần.
     async fn send(
         &self,

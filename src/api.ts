@@ -92,6 +92,8 @@ export const api = {
   reveal: (path: string) => invoke<void>("reveal_path", { path }),
   downloadViaViewer: (account: string, fileId: string, name: string, destDir: string, relDir: string) =>
     invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir, relDir }),
+  downloadFileSmart: (account: string, fileId: string, name: string, destDir: string, relDir: string) =>
+    invoke<ViewerDownload>("download_file_smart", { account, fileId, name, destDir, relDir }),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   onProgress: (cb: (p: Progress) => void): Promise<UnlistenFn> =>

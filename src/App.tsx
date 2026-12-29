@@ -50,6 +50,7 @@ export default function App() {
   const [speeds, setSpeeds] = useState<Record<string, number>>({});
   const [settings, setSettings] = useState<Settings | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; kind: "info" | "warn" } | null>(null);
 
@@ -190,13 +191,36 @@ export default function App() {
         notify("Bạn chưa chọn thư mục lưu. Hãy bấm “Chọn thư mục” rồi thử lại.", "warn");
         return;
       }
+      const res = await api.downloadFileSmart(account, file.id, file.name, dir, file.relDir);
       notify(
-        "Đang mở Chrome để bắt luồng video… Nếu được yêu cầu hãy đăng nhập Google trong cửa sổ vừa mở, rồi bấm Play nếu video chưa tự phát.",
+        `Đã thêm “${res.job.name}” vào hàng đợi tải (${res.quality} · ${fmtBytes(res.job.size)}).`,
       );
-      const res = await api.downloadViaViewer(account, file.id, file.name, dir, file.relDir);
-      notify(
-        `Đã bắt được luồng ${res.quality} và thêm “${res.job.name}” vào hàng đợi tải (${fmtBytes(res.job.size)}).`,
-      );
+      await refreshJobs();
+    });
+
+  // Batch: tải hết video chỉ-xem, mỗi file một lần gọi 3 tầng, pacing 4s chống rate-limit
+  const viewOnly = preview.filter((f) => !f.canDownload && isVideoFile(f));
+  const downloadAllViewOnly = () =>
+    run("batch", async () => {
+      const dir = await ensureDestDir();
+      if (!dir) {
+        notify("Bạn chưa chọn thư mục lưu. Hãy bấm “Chọn thư mục” rồi thử lại.", "warn");
+        return;
+      }
+      const targets = preview.filter((f) => !f.canDownload && isVideoFile(f));
+      let ok = 0;
+      for (const [i, f] of targets.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 4000)); // pacing chống rate-limit
+        setBatchProgress(`${i + 1}/${targets.length}`);
+        try {
+          await api.downloadFileSmart(account, f.id, f.name, dir, f.relDir);
+          ok++;
+        } catch (e) {
+          notify(`“${f.name}”: ${e}`, "warn");
+        }
+      }
+      setBatchProgress(null);
+      notify(`Đã thêm ${ok}/${targets.length} video chỉ-xem vào hàng đợi.`);
       await refreshJobs();
     });
 
@@ -331,8 +355,8 @@ export default function App() {
                         disabled={busy === `viewer-${f.id}`}
                         title={
                           destDir
-                            ? "Mở Chrome, bắt luồng phát của Drive rồi tải video về (dùng được cho video chỉ xem)"
-                            : "Sẽ hỏi chọn thư mục lưu rồi mở Chrome bắt luồng video"
+                            ? "Bắt luồng phát của Drive rồi tải video về (ưu tiên bắt thẳng, không cần Chrome nếu video public)"
+                            : "Sẽ hỏi chọn thư mục lưu rồi bắt luồng video"
                         }
                       >
                         {busy === `viewer-${f.id}` ? "Đang bắt video…" : "Tải qua trình xem"}
@@ -357,13 +381,24 @@ export default function App() {
 
         {preview.some(isVideoFile) && (
           <p className="muted viewer-hint">
-            Video “Chủ sở hữu không cho tải”: bấm <strong>Tải qua trình xem</strong> — app sẽ mở Chrome
-            (profile riêng) và bắt luồng phát giống extension DriveSnap. Đăng nhập Google trong cửa sổ Chrome
-            đó nếu được yêu cầu; sau khi bắt được luồng, app tự tải video về thư mục đã chọn.
+            Video “Chủ sở hữu không cho tải”: bấm <strong>Tải hết video chỉ-xem</strong> (hoặc nút từng
+            video) — app ưu tiên bắt thẳng luồng phát của Drive; video public thì không cần mở gì, còn lại
+            app sẽ mở Chrome (profile riêng, tự phát video, đóng tab sau khi bắt). Đăng nhập Google trong
+            cửa sổ Chrome đó nếu được yêu cầu; sau khi bắt được luồng, app tự tải video về thư mục đã chọn.
           </p>
         )}
 
         <div className="row end">
+          {viewOnly.length > 0 && (
+            <button
+              className="ghost"
+              onClick={downloadAllViewOnly}
+              disabled={busy === "batch"}
+              title="Tải hết video chỉ-xem: ưu tiên bắt thẳng luồng phát (video public không cần Chrome), không được thì mở Chrome tự phát rồi bắt luồng"
+            >
+              {batchProgress ? `${batchProgress} · ` : ""}Tải hết video chỉ-xem ({viewOnly.length})
+            </button>
+          )}
           <button
             className="primary"
             onClick={start}

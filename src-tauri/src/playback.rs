@@ -27,6 +27,9 @@ pub struct PlaybackStream {
     pub content_length: Option<u64>,
     /// Param `expire` (unix giây) trong stream URL — biết chính xác khi nào hết hạn.
     pub expires_at: Option<u64>,
+    /// Progressive = filemuxed (video+tiếng trong một file); adaptive là video
+    /// thuần, tải một mình sẽ mất tiếng.
+    pub progressive: bool,
 }
 
 /// Lấy param `expire` (unix giây) từ URL stream.
@@ -95,10 +98,11 @@ pub fn parse_streams(body: &str) -> AppResult<Vec<PlaybackStream>> {
                 url: url.to_string(),
                 content_length: meta.and_then(|m| m.get("contentLength")).and_then(Value::as_u64),
                 expires_at: parse_expire(url),
+                progressive: name == "progressiveTranscodes",
             });
         }
     }
-    streams.sort_by(|a, b| b.height.cmp(&a.height));
+    streams.sort_by_key(|s| std::cmp::Reverse(s.height));
     if streams.is_empty() {
         return Err(AppError::Other(
             "Endpoint /playback không trả về luồng nào hỗ trợ".into(),
