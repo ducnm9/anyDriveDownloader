@@ -236,7 +236,9 @@ pub fn remove_job(id: String, state: State<'_, AppState>) -> AppResult<()> {
 
 #[tauri::command]
 pub fn clear_finished(state: State<'_, AppState>) -> AppResult<()> {
-    state.db.clear_finished()
+    state.db.clear_finished()?;
+    state.downloader.update_tray();
+    Ok(())
 }
 
 #[tauri::command]

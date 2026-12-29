@@ -11,7 +11,8 @@ use futures_util::{stream, StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
 use rand::Rng;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{tray::TrayIcon, AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
@@ -45,11 +46,17 @@ pub struct Downloader {
     db: Arc<Db>,
     drive: Arc<DriveClient>,
     running: Mutex<HashMap<String, CancellationToken>>,
+    tray: Mutex<Option<TrayIcon>>,
 }
 
 impl Downloader {
     pub fn new(app: AppHandle, db: Arc<Db>, drive: Arc<DriveClient>) -> Arc<Self> {
-        Arc::new(Self { app, db, drive, running: Mutex::new(HashMap::new()) })
+        Arc::new(Self { app, db, drive, running: Mutex::new(HashMap::new()), tray: Mutex::new(None) })
+    }
+
+    /// lib.rs gọi sau khi build tray để update_tray có handle.
+    pub fn set_tray(&self, tray: TrayIcon) {
+        *self.tray.lock().unwrap() = Some(tray);
     }
 
     /// Khởi chạy các job đang chờ, trong giới hạn số video tải cùng lúc.
@@ -83,6 +90,7 @@ impl Downloader {
             t.cancel();
         }
         self.emit_status(id, JobStatus::Paused, None);
+        self.update_tray();
         Ok(())
     }
 
@@ -90,7 +98,62 @@ impl Downloader {
         self.db.set_status(id, JobStatus::Queued, None)?;
         self.emit_status(id, JobStatus::Queued, None);
         self.pump();
+        self.update_tray();
         Ok(())
+    }
+
+    /// Tạm dừng mọi job đang tải/đang chờ. Trả về số job đã đổi trạng thái.
+    pub fn pause_all(self: &Arc<Self>) -> AppResult<usize> {
+        let mut n = 0;
+        for job in self.db.jobs()? {
+            if matches!(job.status, JobStatus::Downloading | JobStatus::Queued) {
+                self.db.set_status(&job.id, JobStatus::Paused, None)?;
+                if let Some(t) = self.running.lock().unwrap().get(&job.id) {
+                    t.cancel();
+                }
+                self.emit_status(&job.id, JobStatus::Paused, None);
+                n += 1;
+            }
+        }
+        self.update_tray();
+        Ok(n)
+    }
+
+    /// Tiếp tục mọi job tạm dừng/lỗi. Trả về số job đã đổi trạng thái.
+    pub fn resume_all(self: &Arc<Self>) -> AppResult<usize> {
+        let mut n = 0;
+        for job in self.db.jobs()? {
+            if matches!(job.status, JobStatus::Paused | JobStatus::Error) {
+                self.db.set_status(&job.id, JobStatus::Queued, None)?;
+                self.emit_status(&job.id, JobStatus::Queued, None);
+                n += 1;
+            }
+        }
+        self.pump();
+        self.update_tray();
+        Ok(n)
+    }
+
+    /// Cập nhật tooltip tray từ trạng thái hàng đợi.
+    pub fn update_tray(&self) {
+        let text = match self.db.jobs() {
+            Ok(jobs) => {
+                let active = jobs
+                    .iter()
+                    .filter(|j| matches!(j.status, JobStatus::Downloading | JobStatus::Queued))
+                    .count();
+                let errors = jobs.iter().filter(|j| j.status == JobStatus::Error).count();
+                match (active, errors) {
+                    (0, 0) => String::new(),
+                    (a, 0) => format!("{a} đang tải"),
+                    (a, e) => format!("{a} đang tải · {e} lỗi"),
+                }
+            }
+            Err(_) => return,
+        };
+        if let Some(h) = self.tray.lock().unwrap().as_ref() {
+            let _ = h.set_tooltip(Some(&text));
+        }
     }
 
     pub fn remove(self: &Arc<Self>, id: &str) -> AppResult<()> {
@@ -102,7 +165,9 @@ impl Downloader {
                 let _ = std::fs::remove_file(part_path(Path::new(&job.dest_path)));
             }
         }
-        self.db.delete_job(id)
+        self.db.delete_job(id)?;
+        self.update_tray();
+        Ok(())
     }
 
     async fn run(self: Arc<Self>, job: Job, token: CancellationToken) {
@@ -139,6 +204,22 @@ impl Downloader {
             "job-progress",
             Progress { id: &job.id, downloaded, total: job.size, speed: 0, status, error },
         );
+        // OS notification: Done + Error (Skipped là "đã có sẵn" — im lặng)
+        let body = match status {
+            JobStatus::Done => Some(format!("Tải xong: {}", job.name)),
+            JobStatus::Error => Some(format!("Lỗi: {} — {}", job.name, error.unwrap_or("?"))),
+            _ => None,
+        };
+        if let Some(body) = body {
+            let _ = self
+                .app
+                .notification()
+                .builder()
+                .title("Drive Downloader")
+                .body(body)
+                .show();
+        }
+        self.update_tray();
     }
 
     fn emit_status(&self, id: &str, status: JobStatus, error: Option<&str>) {
