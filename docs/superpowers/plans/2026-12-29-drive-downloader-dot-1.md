@@ -65,7 +65,7 @@ Những input class spec implication mà test task không trực tiếp chạm �
 - Consumes: không có (task đầu).
 - Produces: `commands::rel_base(base: &Path, rel_dir: &str) -> PathBuf` — fold các segment khác rỗng của `rel_dir` vào `base`, cùng ngữ nghĩa dòng 118 cũ. `download_via_viewer(app, account, file_id: String, name: String, dest_dir: String, rel_dir: String, state)` — invoke arg mới `relDir: string`. `api.downloadViaViewer(account, fileId, name, destDir, relDir)`.
 
-- [ ] **Step 1: Viết test fail cho `rel_base`** (mod tests trong commands.rs)
+- [x] **Step 1: Viết test fail cho `rel_base`** (mod tests trong commands.rs)
 
 ```rust
 #[test]
@@ -80,12 +80,12 @@ fn rel_base_folds_non_empty_segments() {
 
 Lưu ý: ngữ nghĩa chốt là `filter(|s| !s.is_empty())` giống dòng 118 (segment chỉ-space KHÔNG lọc — giữ nguyên hành vi cũ, đổi ngữ nghĩa là việc của sanitize ở T3 về sau).
 
-- [ ] **Step 2: Chạy test thấy fail**
+- [x] **Step 2: Chạy test thấy fail**
 
 Run: `cargo test rel_base` (trong `src-tauri/`)
 Expected: FAIL — `cannot find function rel_base`
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `commands.rs`: thêm `fn rel_base(base: &Path, rel_dir: &str) -> PathBuf { rel_dir.split('/').filter(|s| !s.is_empty()).fold(base.to_path_buf(), |p, s| p.join(s)) }`.
 - Dòng 118 (`enqueue`): thay fold inline bằng `let dir = rel_base(&base, &f.rel_dir);`.
@@ -97,17 +97,17 @@ Expected: FAIL — `cannot find function rel_base`
   Giữ nguyên `has_active_job(&file_id, &dest_dir)` (prefix theo gốc — LIKE `dest_dir%` vẫn khớp subfolder).
 - Test mod: `use super::rel_base;` + `use std::path::Path;`.
 
-- [ ] **Step 4: Chạy test thấy pass**
+- [x] **Step 4: Chạy test thấy pass**
 
 Run: `cargo test` (src-tauri) — toàn bộ suite phải xanh (có 3 test commands + 3 drive + 1 db + 1 tokio stream).
 Expected: PASS全部
 
-- [ ] **Step 5: Wire frontend**
+- [x] **Step 5: Wire frontend**
 
 - `api.ts`: `downloadViaViewer: (account: string, fileId: string, name: string, destDir: string, relDir: string) => invoke<ViewerDownload>("download_via_viewer", { account, fileId, name, destDir, relDir })`.
 - `App.tsx:163`: `api.downloadViaViewer(account, file.id, file.name, dir, file.relDir)`.
 
-- [ ] **Step 6: Typecheck + commit**
+- [x] **Step 6: Typecheck + commit**
 
 Run: `pnpm build` từ gốc repo → Expected: tsc + vite xanh.
 
@@ -133,7 +133,7 @@ git commit -m "feat: nhánh viewer mirror cây thư mục theo relDir (nhất qu
   - `ResolveResult` thêm `warnings: Vec<String>`; `enqueue` trả `EnqueueResult`.
   - `api.enqueue(...)` → `Promise<EnqueueResult>`; type `EnqueueResult`, `SkippedFile` trong api.ts.
 
-- [ ] **Step 1: Viết test fail — host check + build_jobs**
+- [x] **Step 1: Viết test fail — host check + build_jobs**
 
 drive.rs mod tests:
 
@@ -162,11 +162,11 @@ fn build_jobs_reports_skipped() {
 }
 ```
 
-- [ ] **Step 2: Chạy test thấy fail**
+- [x] **Step 2: Chạy test thấy fail**
 
 Run: `cargo test host_check build_jobs` → FAIL (chưa có).
 
-- [ ] **Step 3: Implement backend**
+- [x] **Step 3: Implement backend**
 
 - `drive.rs`:
   - `extract_id`: `url.host_str()?` → kiểm `host == "google.com" || host.ends_with(".google.com")`.
@@ -175,11 +175,11 @@ Run: `cargo test host_check build_jobs` → FAIL (chưa có).
   - `resolve_links`: `links` Collect đủ trước `.take` để biết tổng → nếu `total > MAX_LINKS` push warning `"Đã giới hạn {MAX_LINKS} link trong {total} link dán vào."`; mỗi link resolve → `files.extend(...)` + warnings kèm ngữ cảnh link (prefix `"“{link}”: {warning}"` khi warning có nội dung); `ResolveResult` thêm `warnings`.
   - Tách `build_jobs` (thân `enqueue` hiện tại + `rel_base`): `let Some(size) = f.size else { skipped.push(SkippedFile{name: sanitize_name(&f.name), reason: "Không có dung lượng".into()}); continue };` tương tự `has_active_job` → `"Đã có trong hàng đợi"`. `enqueue` command gọi `build_jobs` rồi `pump()`, trả `EnqueueResult`.
 
-- [ ] **Step 4: Chạy test thấy pass**
+- [x] **Step 4: Chạy test thấy pass**
 
 Run: `cargo test` → PASS全部.
 
-- [ ] **Step 5: Wire frontend**
+- [x] **Step 5: Wire frontend**
 
 - `api.ts`: `ResolveResult` += `warnings: string[]`; thêm `SkippedFile`, `EnqueueResult`; `enqueue` trả `EnqueueResult`.
 - `App.tsx`:
@@ -188,12 +188,12 @@ Run: `cargo test` → PASS全部.
   - `start()`: `const res = await api.enqueue(...)` → `notify(res.skipped.length ? `Đã thêm ${res.jobs.length} video, bỏ qua ${res.skipped.length}: ${res.skipped.map(s => `${s.name} (${s.reason})`).join(", ")}` : `Đã thêm ${res.jobs.length} video vào hàng đợi.`, res.skipped.length ? "warn" : "info")`.
   - `STATUS_LABEL.skipped` giữ nguyên; thêm title giải thích ở tag: `<span className={...} title={j.error ?? "Đã có file cùng dung lượng tại đích — bỏ qua, không tải lại"}>`.
 
-- [ ] **Step 6: Typecheck + checklist thủ công**
+- [x] **Step 6: Typecheck + checklist thủ công**
 
 Run: `pnpm build` → xanh.
 Checklist (`pnpm tauri dev`): dán link thư mục chỉ có ảnh → notice "0 video trong N mục"; dán 1 link file thiếu size (khó tạo thật — verify bằng unit test là đủ); dán ID trần → nútenabled.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src-tauri/src/drive.rs src-tauri/src/commands.rs src/api.ts src/App.tsx
@@ -211,7 +211,7 @@ git commit -m "feat: hết im lặng bỏ qua — warnings resolve, lý do skip,
 - Consumes: không có.
 - Produces: `sanitize_name` giữ nguyên signature `(name: &str) -> String` nhưng thêm: (a) stem (phần trước dấu `.` cuối) thuộc reserved set `{CON, PRN, AUX, NUL, COM1..COM9, LPT1..LPT9}` so sánh case-insensitive → append `_` sau stem; (b) stem dài quá **150 ký tự** → cắt còn 150 (giữ extension). `dest_in_use` giữ nguyên signature, SQL đổi sang so sánh `lower()`.
 
-- [ ] **Step 1: Viết test fail**
+- [x] **Step 1: Viết test fail**
 
 drive.rs:
 
@@ -239,21 +239,21 @@ fn dest_in_use_is_case_insensitive() {
 }
 ```
 
-- [ ] **Step 2: Chạy test thấy fail**
+- [x] **Step 2: Chạy test thấy fail**
 
 Run: `cargo test sanitize dest_in_use` → FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `sanitize_name`: sau khi thay ký tự + trim hiện tại → tách `(stem, ext)` tại `rfind('.')` cuối (stem khác rỗng, ext có `.`); kiểm reserved (uppercase ASCII so sánh); cắt stem `chars().take(150)`; ghì lại `stem + ext`. Reserved append `_` VÀO STEM (trước ext).
 - `db.rs::dest_in_use`: `SELECT COUNT(*) FROM jobs WHERE lower(dest_path) = lower(?1) AND status NOT IN ('done','skipped')`.
 - Ghi chú (không cần code): `lower()` của SQLite chỉ lowercase ASCII — đủ cho tên file; FS macOS/Windows vốn case-insensitive, Linux case-sensitive nhưng `pick_dest` vẫn chặn qua `fs::metadata`.
 
-- [ ] **Step 4: Chạy test thấy pass**
+- [x] **Step 4: Chạy test thấy pass**
 
 Run: `cargo test` → PASS全部.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src-tauri/src/drive.rs src-tauri/src/db.rs
@@ -276,7 +276,7 @@ git commit -m "fix: sanitize tên chuẩn Windows (reserved names, độ dài) +
   - `is_retryable`: thêm `(403 && reason.as_deref() == Some("userRateLimitExceeded"))`.
   - `download::retry_delay(attempt: u32, retry_after_secs: Option<u64>, jitter_ms: u64) -> Duration` — pure: `retry_after` Some → `clamp(s,1,64)`; None → `min(1 << (attempt-1).min(5), 64)`; cộng `jitter_ms`; clamp trần 64s cuối.
 
-- [ ] **Step 1: Viết test fail**
+- [x] **Step 1: Viết test fail**
 
 ```rust
 // drive.rs mod tests
@@ -312,21 +312,21 @@ fn retryable_by_reason() {
 }
 ```
 
-- [ ] **Step 2: Chạy test thấy fail**
+- [x] **Step 2: Chạy test thấy fail**
 
 Run: `cargo test classifies retry_delay retryable` → FAIL (biên dịch lỗi: thiếu hàm/field).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `drive.rs`: `classify_403` (2 contains, ưu tiên userRateLimitExceeded trước); `check()`: với status 403 → đọc `retry-after` header (parse u64 giây, bỏ giá trị rác/HTTP-date → None) TRƯỚC khi đọc body; reason = `classify_403(&body).map(str::to_string)`; message giữ logic cũ (403 cannotDownloadFile → chuỗi tiếng Việt hiện tại; còn lại parse `ApiErrorBody`). **Grep mọi chỗ construct `AppError::Drive`** (`rg "AppError::Drive \{" src-tauri/src`) — thêm `reason: None, retry_after: None` vào chỗ ngoài `check`.
 - `error.rs`: field mới + `is_retryable` thêm nhánh 403-quota.
 - `download.rs::fetch_chunk_with_retry`: trong nhánh `Err(e)` → `let ra = match &e { AppError::Drive { retry_after, .. } => *retry_after, _ => None };` rồi `let jitter = rand::thread_rng().gen_range(0..1000); let wait = retry_delay(attempt, ra, jitter);` thay dòng 284. `use rand::Rng;`.
 
-- [ ] **Step 4: Chạy test thấy pass + clippy sạch**
+- [x] **Step 4: Chạy test thấy pass + clippy sạch**
 
 Run: `cargo test` → PASS全部; `cargo clippy -- -D warnings` (nếu repo đang sạch clippy — kiểm tra trước khi thêm).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src-tauri/src/drive.rs src-tauri/src/error.rs src-tauri/src/download.rs
@@ -343,7 +343,7 @@ git commit -m "feat: backoff jitter + respect Retry-After + chờ lại khi 403 
 - Consumes: không có.
 - Produces: `download::checksum_retry_allowed(attempt: u32, max: u32) -> bool` (= `attempt + 1 < max`); `const MAX_MD5_ATTEMPTS: u32 = 2`. Hành vi mới: mismatch lần 1 → `clear_chunks` + xoá `.part` + counter về 0 + chạy lại toàn bộ vòng khúc; mismatch lần 2 → `Err(ChecksumMismatch)` như cũ.
 
-- [ ] **Step 1: Viết test fail**
+- [x] **Step 1: Viết test fail**
 
 ```rust
 #[test]
@@ -354,9 +354,9 @@ fn checksum_retry_cap() {
 }
 ```
 
-- [ ] **Step 2: Chạy test thấy fail** → `cargo test checksum_retry` FAIL.
+- [x] **Step 2: Chạy test thấy fail** → `cargo test checksum_retry` FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Cấu trúc `download()` mới (giữ nguyên phần skip-đã-có + create_dir + open/set_len `.part` ở NGOÀI vòng lặp — file đã pre-allocate đủ size):
 
@@ -381,11 +381,11 @@ for attempt in 0..MAX_MD5_ATTEMPTS {
 
 Bẫy cần để ý: `part_exists` check (dòng 169–172) chỉ chạy 1 lần đầu; lần retry không xoá `.part` vật lý mà chỉ xoá bảng `chunks` + `counter` về 0 — khúc ghi đè `seek`+`write_all` tại offset, `.part` đã đủ kích thước. Reporter: giữ một reporter cho cả vòng (span từ trước `for` đến sau) — sửa nhẹ khối 183–215 + 232–234 cho đúng scope.
 
-- [ ] **Step 4: Chạy test thấy pass**
+- [x] **Step 4: Chạy test thấy pass**
 
 Run: `cargo test` → PASS全部.
 
-- [ ] **Step 5: Checklist thủ công + commit**
+- [x] **Step 5: Checklist thủ công + commit**
 
 Checklist (`pnpm tauri dev`, tải 1 video nhỏ có md5Checksum rồi đổi 1 byte trong `.part` giữa chừng khi chưa resume — hoặc accept: verify bằng code review vì không fabricate được MD5 lệch dễ dàng; ghi vào PR notes).
 
@@ -412,30 +412,30 @@ git commit -m "feat: MD5 lệch tự tải lại từ đầu (tối đa 2 lần)
   - Tray id `"main"`, menu (muda): **Hiện app** · **Tạm dừng tất cả** · **Tiếp tục tất cả** · Separator · **Thoát** (`app.exit(0)`).
   - Notification: trong `finish` — `Done` → body `"Tải xong: {name}"`; `Error` → `"Lỗi: {name} — {error}"`; `Skipped` → im lặng.
 
-- [ ] **Step 1: Dependencies**
+- [x] **Step 1: Dependencies**
 
 `Cargo.toml`: `tauri = { version = "2", features = ["tray-icon"] }` + `tauri-plugin-notification = "2"`.
 Run: `cargo build` (src-tauri) → phải resolve được; nếu feature `tray-icon` sai tên, tra https://v2.tauri.app/learn/system-tray/ (feature flag của crate tauri v2) và sửa.
 
-- [ ] **Step 2: lib.rs — plugin + tray + close-to-tray**
+- [x] **Step 2: lib.rs — plugin + tray + close-to-tray**
 
 - `.plugin(tauri_plugin_notification::init())` cạnh 2 plugin hiện có.
 - Trong `setup` sau `app.manage(AppState{..})`: build tray — `TrayIconBuilder::with_id("main").icon(app.default_window_icon().expect("icon")).tooltip("Drive Downloader").menu(...)` với 4 mục + Thoát như trên; menu callbacks truy cập `app.state::<AppState>()` để gọi `downloader.pause_all()/resume_all()` rồi `update_tray()`.
 - `app.on_window_event(|window, event|)` — `WindowEvent::CloseRequested { api, .. }` → `api.prevent_close(); let _ = window.hide();` (mọi nền tảng; thoát hẳn bằng tray "Thoát").
 - `capabilities/default.json`: permissions += `"notification-default"` (xác nhận id permission trong docs plugin v2 lúc làm — có thể là `notification-allow`).
 
-- [ ] **Step 3: download.rs — pause_all/resume_all/update_tray/notification**
+- [x] **Step 3: download.rs — pause_all/resume_all/update_tray/notification**
 
 - `use tauri_plugin_notification::NotificationExt;`
 - `pause_all`: query `db.jobs()` lọc status → `set_status(Paused)` + cancel token trong `running` map + `emit_status`; đếm. Tương tự `resume_all` → `set_status(Queued)` + `pump()`.
 - `update_tray`: `let jobs = self.db.jobs().ok()?;` đếm → `set_tooltip` (bỏ lỗi tray nếu chưa build — `.ok()`).
 - `finish`: sau `emit_status` → notification theo bảng trên + `self.update_tray()`. `emit_status`/`pause`/`resume`/`remove` cũng gọi `update_tray()` cuối hàm.
 
-- [ ] **Step 4: commands.rs — update_tray sau thao tác user**
+- [x] **Step 4: commands.rs — update_tray sau thao tác user**
 
 `pause_job`, `resume_job`, `remove_job`, `clear_finished`: cuối thành công → `state.downloader.update_tray()`. (Cần `app: tauri::AppHandle` trong chữ ký? Không — `update_tray` nằm trên Downloader vốn giữ `app` sẵn.)
 
-- [ ] **Step 5: Build + checklist thủ công**
+- [x] **Step 5: Build + checklist thủ công**
 
 Run: `cargo build` + `pnpm build` → xanh.
 Checklist (`pnpm tauri dev`, macOS):
@@ -445,7 +445,7 @@ Checklist (`pnpm tauri dev`, macOS):
 4. Tray "Tạm dừng tất cả" → mọi job đang tải → Tạm dừng; "Tiếp tục tất cả" → chạy lại.
 5. Tray "Thoát" → app tắt hẳn; mở lại → `pump()`resume các job dở.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/src/lib.rs src-tauri/src/download.rs src-tauri/src/commands.rs src-tauri/capabilities/default.json
@@ -464,7 +464,7 @@ git commit -m "feat: system tray + notification OS + close-to-tray + pause/resum
 - Produces: dòng tổng trong header card: `"⬇ {fmtBytes(activeSpeed)}/s · còn ~{fmtEta(remaining, activeSpeed)} · {n} video"` — chỉ hiện khi có job `downloading`. `activeSpeed` = Σ `speeds[id]` của job đang `downloading`; `remaining` = Σ (`size - downloaded`) của các job đó. `fmtEta`/`fmtBytes` tái sử dụng. Stage hiển thị: **không thêm gì** — `STATUS_LABEL` + tag status hiện có đã là stage (queued→downloading→verifying→done); ghi nhận quyết định này.
 - Window-state: `tauri-plugin-window-state = "2"`, `.plugin(tauri-plugin-window-state::init())` trong lib.rs, permission `"window-state-default"` trong capabilities. **Giữ `visible` mặc định** (không đặt `visible:false` trong tauri.conf.json — tránh bẫy cửa sổ vô hình khi plugin lỗi lần chạy đầu).
 
-- [ ] **Step 1: App.tsx — aggregate useMemo**
+- [x] **Step 1: App.tsx — aggregate useMemo**
 
 ```tsx
 const active = useMemo(() => {
@@ -485,16 +485,16 @@ Render trong `<div className="row">` của card Tiến độ tải (cạnh nút 
 )}
 ```
 
-- [ ] **Step 2: window-state (Rust)**
+- [x] **Step 2: window-state (Rust)**
 
 Cargo.toml += `tauri-plugin-window-state = "2"`; lib.rs += `.plugin(tauri-plugin-window-state::init())`; capabilities permissions += `"window-state-default"` (xác nhận id trong docs plugin v2).
 
-- [ ] **Step 3: Build + checklist thủ công**
+- [x] **Step 3: Build + checklist thủ công**
 
 Run: `pnpm build` + `cargo build` → xanh.
 Checklist (`pnpm tauri dev`): 2 video tải song song → header hiện tổng tốc độ ≈ tổng 2 dòng; 1 video xong → tổng giảm đúng; đổi size cửa sổ → restart app → giữ nguyên size/position.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/App.tsx src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/src/lib.rs src-tauri/capabilities/default.json
@@ -511,7 +511,7 @@ git commit -m "feat: tổng tốc độ/ETA toàn hàng đợi + nhớ size/posi
 - Consumes: `resolve()` + state `links`, `account`, `preview`, `busy` có sẵn.
 - Produces: paste/sửa links → ~600ms sau lần sửa cuối → auto-resolve (nếu `account` và `links` khác rỗng và text khác lần resolve gần nhất). Ô textarea xoá sạch → `preview` + `resolveErrors` cleared. Nút "Kiểm tra link" giữ nguyên (resolve tay). Không auto-enqueue — quyết định chốt: auto-enqueue đi cùng staging S-A4 ở đợt 2 (report ghi "S2 đã mang 80% giá trị").
 
-- [ ] **Step 1: Implement debounce**
+- [x] **Step 1: Implement debounce**
 
 ```tsx
 const lastResolved = useRef<string>("");
@@ -538,7 +538,7 @@ useEffect(() => {
 
 `import { useRef }` thêm vào dòng 1. `run("resolve", …)` tái dùng busy/notice hiện có. Lưu ý warning notices từ T2: gom vào đúng chỗ set (giữ nguyên logic `resolve` cũ → tách thành hàm `doResolve(text)` dùng chung cho cả nút tay lẫn debounce — tránh dup 6 dòng).
 
-- [ ] **Step 2: Build + checklist thủ công**
+- [x] **Step 2: Build + checklist thủ công**
 
 Run: `pnpm build` → xanh.
 Checklist (`pnpm tauri dev`):
@@ -549,7 +549,7 @@ Checklist (`pnpm tauri dev`):
 5. Dán ID trần → preview hiện (kết hợp T2 lineCount).
 6. Đổi tài khoản giữa chừng → không auto-resolve nhầm account cũ (effect phụ thuộc `account` — resolve lại theo account mới, chấp nhận).
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/App.tsx
@@ -575,7 +575,7 @@ Nguồn thiết kế: `research_notes/Cải tiến trải nghiệm Drive Downloa
   - Parse: duyệt `progressiveTranscodes` + `adaptiveTranscodes` trong response; mỗi format lấy `transcodeMetadata.height` (label bằng height thật, KHÔNG tin itag — theo notes) + `contentLength` + URL stream; `expires_at` = `parse_expire(url)`; sort giảm theo height; lọc chỉ giữ URL host `*.google.com` (chống response độc).
 - `fetch_playback` trả `Err` khi: HTTP lỗi (kèm reason từ `AppError::Drive`), hoặc parse được 0 stream.
 
-- [ ] **Step 1: Chụp fixture thật**
+- [x] **Step 1: Chụp fixture thật**
 
 Lấy 1 file video **public** (anyone-with-link) bất kỳ, chạy:
 
@@ -586,7 +586,7 @@ curl -sS 'https://content-workspacevideo-pa.googleapis.com/v1/drive/media/<FILE_
 
 Expected: JSON có `progressiveTranscodes`/`adaptiveTranscodes`. Nếu 403/401 → thử host `workspacevideo-pa.clients6.google.com` (ghi lại phát hiện vào notes); nếu vẫn chặn → dùng response mẫu từ yt-dlp source + ghi chú fixture là hand-crafted. Commit fixture.
 
-- [ ] **Step 2: Viết test fail** (mod tests trong playback.rs)
+- [x] **Step 2: Viết test fail** (mod tests trong playback.rs)
 
 ```rust
 #[test]
@@ -607,11 +607,11 @@ fn parses_expire_param() {
 
 (`parse_streams(body: &str) -> AppResult<Vec<PlaybackStream>>` — hàm parse thuần tách ra từ `fetch_playback` để test không cần mạng.)
 
-- [ ] **Step 3: Implement `playback.rs`**
+- [x] **Step 3: Implement `playback.rs`**
 
 Theo Interfaces ở trên. `fetch_playback` = build request (http client inject từ lib.rs — truyền qua `DriveClient.http` hiện có hoặc `reqwest::Client` mới trong setup; CHỐT: hàm nhận `&reqwest::Client` để command层 dùng client sẵn có của AppState... AppState không giữ http — CHỐT tiếp: `DriveClient` expose `pub fn http(&self) -> reqwest::Client` (clone rẻ) và `fetch_playback` nhận `&DriveClient` thay `&reqwest::Client` để khỏi sửa AppState). Map lỗi 401/403 tier1→thử clients6+cookie do command层 (T10) điều phối, `fetch_playback` chỉ 1 host/lượt với tham số `host: Option<&str>`.
 
-- [ ] **Step 4: Test pass + commit**
+- [x] **Step 4: Test pass + commit**
 
 Run: `cargo test parses` → PASS; `cargo test` toàn bộ → xanh.
 
@@ -640,19 +640,19 @@ git commit -m "feat: playback.rs — gọi trực tiếp JSON endpoint /playback
   - `viewer.rs`: `launch_chrome` += arg `--autoplay-policy=no-user-gesture-required`; regex bắt response nới từ `/playback?auditContext` → `/playback` (giữ check host googleapis/clients6/c.drive.google.com); sau khi bắt được → `Target.closeTarget` cho tab đã mở.
   - Frontend: `api.downloadFileSmart(...)`; nút **"Tải hết video chỉ-xem (N)"** trong card Link (hiện khi preview có ≥1 video `!canDownload`) → loop tuần tự từng file, cách nhau 4s, busy riêng `batch`, notify tổng kết `"Đã thêm x/N video chỉ-xem vào hàng đợi"`; nút per-row "Tải qua trình xem" đổi sang `downloadFileSmart`.
 
-- [ ] **Step 1: `export_cookies` + test compile**
+- [x] **Step 1: `export_cookies` + test compile**
 
 Implement theo Interfaces. Test: unit `fn cookie_header(cookies: &[serde_json::Value]) -> String` (pure, test 2 cookie + filter domain).
 
-- [ ] **Step 2: viewer.rs — autoplay flag + regex + closeTarget**
+- [x] **Step 2: viewer.rs — autoplay flag + regex + closeTarget**
 
 3 sửa nhỏ trong viewer.rs; giữ hành vi capture hiện tại. (Không đổi chữ ký `capture_stream`.)
 
-- [ ] **Step 3: `download_file_smart`**
+- [x] **Step 3: `download_file_smart`**
 
 Implement tier điều phối như Interfaces. Tách helper `fn job_from_stream(state, account, file_id, name, dest_dir, rel_dir, stream: PlaybackStream) -> AppResult<ViewerDownload>` dùng chung tier 1/2 (tier 3 dựng từ `(quality, url)`). Log tầng nào thắng: `tracing::info!(tier = 1|2|3, file_id, "viewer tier")`.
 
-- [ ] **Step 4: lib.rs đăng ký + frontend**
+- [x] **Step 4: lib.rs đăng ký + frontend**
 
 `generate_handler!` += `commands::download_file_smart`. `api.ts` += `downloadFileSmart`. `App.tsx`: nút batch + loop:
 
@@ -676,7 +676,7 @@ const downloadAllViewOnly = () =>
 
 State `batchProgress: string | null`; nút hiện `{batchProgress ?? ""} Tải hết video chỉ-xem ({targets.length})`, disabled khi `busy === "batch"`.
 
-- [ ] **Step 5: Build + checklist thủ công**
+- [x] **Step 5: Build + checklist thủ công**
 
 Run: `cargo build` + `pnpm build` → xanh.
 Checklist (`pnpm tauri dev`):
@@ -686,7 +686,7 @@ Checklist (`pnpm tauri dev`):
 4. Tải dở → tắt app → mở lại → resume (bất biến cũ còn nguyên).
 5. Stream hết hạn giữa chừng → job Error với message "xoá mục rồi bấm lại" (hành vi cũ giữ nguyên; auto re-capture là đợt 2 — ghi nhận).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src-tauri/src/playback.rs src-tauri/src/viewer.rs src-tauri/src/commands.rs src-tauri/src/lib.rs src/api.ts src/App.tsx src/styles.css
