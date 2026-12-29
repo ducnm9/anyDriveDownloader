@@ -352,7 +352,8 @@ pub fn extract_id(link: &str) -> Option<String> {
         .filter(|id| is_id(id))
 }
 
-/// Bỏ ký tự không hợp lệ trong tên file trên Windows/macOS
+/// Bỏ ký tự không hợp lệ trong tên file trên Windows/macOS + quy tắc đặt tên Windows:
+/// reserved stems (CON, NUL…) thêm "_", stem tối đa 150 ký tự.
 pub fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -364,10 +365,21 @@ pub fn sanitize_name(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.').to_string();
     if trimmed.is_empty() {
-        "untitled".into()
-    } else {
-        trimmed
+        return "untitled".into();
     }
+    let (stem, ext) = match trimmed.rfind('.') {
+        Some(i) if i > 0 => (&trimmed[..i], &trimmed[i..]),
+        _ => (trimmed.as_str(), ""),
+    };
+    const RESERVED: [&str; 18] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+    ];
+    let mut stem: String = stem.chars().take(150).collect();
+    if RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r)) {
+        stem.push('_');
+    }
+    format!("{stem}{ext}")
 }
 
 #[cfg(test)]
@@ -388,6 +400,19 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4");
         assert_eq!(sanitize_name("  ..  "), "untitled");
+    }
+
+    #[test]
+    fn sanitize_windows_rules() {
+        assert_eq!(sanitize_name("CON.mp4"), "CON_.mp4");
+        assert_eq!(sanitize_name("nul"), "nul_");
+        assert_eq!(sanitize_name("com1"), "com1_"); // case-insensitive stem
+        assert_eq!(
+            sanitize_name(&format!("{}.mp4", "x".repeat(300))),
+            format!("{}.mp4", "x".repeat(150))
+        );
+        assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4"); // regression cũ
+        assert_eq!(sanitize_name("  ..  "), "untitled"); // regression cũ
     }
 
     #[test]

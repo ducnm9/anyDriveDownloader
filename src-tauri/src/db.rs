@@ -249,7 +249,7 @@ impl Db {
 
     pub fn dest_in_use(&self, dest: &str) -> AppResult<bool> {
         let n: i64 = self.conn().query_row(
-            "SELECT COUNT(*) FROM jobs WHERE dest_path = ?1 AND status NOT IN ('done', 'skipped')",
+            "SELECT COUNT(*) FROM jobs WHERE lower(dest_path) = lower(?1) AND status NOT IN ('done', 'skipped')",
             [dest],
             |r| r.get(0),
         )?;
@@ -336,6 +336,33 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dest_in_use_is_case_insensitive() {
+        let dir = std::env::temp_dir().join(format!("downloaddrive-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("app.db")).unwrap();
+        db.insert_job(&Job {
+            id: "j-case".into(),
+            account: "a@b.c".into(),
+            file_id: "f-case".into(),
+            name: "a.MP4".into(),
+            size: 1,
+            md5: None,
+            dest_path: "/x/a.MP4".into(),
+            chunk_size: 1024,
+            downloaded: 0,
+            status: JobStatus::Queued,
+            error: None,
+            stream_url: None,
+        })
+        .unwrap();
+        assert!(db.dest_in_use("/x/a.mp4").unwrap());
+        assert!(db.dest_in_use("/x/a.MP4").unwrap());
+        assert!(!db.dest_in_use("/x/b.mp4").unwrap());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn migrates_old_jobs_table_and_stores_stream_url() {
