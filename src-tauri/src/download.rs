@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{stream, StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
+use rand::Rng;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -281,7 +282,12 @@ impl Downloader {
                     if !e.is_retryable() || attempt > MAX_RETRIES {
                         return Err(e);
                     }
-                    let wait = Duration::from_secs(1 << (attempt - 1).min(5));
+                    let retry_after = match &e {
+                        AppError::Drive { retry_after, .. } => *retry_after,
+                        _ => None,
+                    };
+                    let jitter = rand::thread_rng().gen_range(0..1000);
+                    let wait = retry_delay(attempt, retry_after, jitter);
                     tracing::debug!(job = %job.id, start, attempt, "thử lại sau {wait:?}: {e}");
                     tokio::select! {
                         _ = token.cancelled() => return Err(AppError::Cancelled),
@@ -355,4 +361,30 @@ fn md5_file(path: &Path) -> AppResult<String> {
         hasher.update(&buf[..n]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Backoff mũ 2 có jitter; respect `Retry-After` của máy chủ (clamp 1–64s), trần 64s.
+pub fn retry_delay(attempt: u32, retry_after_secs: Option<u64>, jitter_ms: u64) -> Duration {
+    const CAP_MS: u64 = 64_000;
+    let base_ms = match retry_after_secs {
+        Some(s) => s.saturating_mul(1000).clamp(1_000, CAP_MS),
+        None => (1u64 << (attempt - 1).min(5)) * 1000,
+    };
+    Duration::from_millis((base_ms + jitter_ms).min(CAP_MS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn retry_delay_rules() {
+        assert_eq!(retry_delay(1, None, 0), Duration::from_secs(1));
+        assert_eq!(retry_delay(3, None, 500), Duration::from_millis(4500)); // 2^2 + 0.5s
+        assert_eq!(retry_delay(10, None, 0), Duration::from_secs(32)); // 1 << 5 — trần base
+        assert_eq!(retry_delay(1, Some(30), 0), Duration::from_secs(30));
+        assert_eq!(retry_delay(1, Some(3600), 0), Duration::from_secs(64)); // clamp
+        assert_eq!(retry_delay(1, Some(0), 0), Duration::from_secs(1)); // clamp dưới
+    }
 }

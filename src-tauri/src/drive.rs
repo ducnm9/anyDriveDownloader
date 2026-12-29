@@ -312,12 +312,37 @@ impl DriveClient {
     }
 }
 
+/// Reason của 403 từ Drive — userRateLimitExceeded là tạm thời (chờ được),
+/// cannotDownloadFile là vĩnh viễn (quyền chủ sở hữu).
+fn classify_403(body: &str) -> Option<&'static str> {
+    if body.contains("userRateLimitExceeded") {
+        Some("userRateLimitExceeded")
+    } else if body.contains("cannotDownloadFile") {
+        Some("cannotDownloadFile")
+    } else {
+        None
+    }
+}
+
 async fn check(resp: reqwest::Response) -> AppResult<reqwest::Response> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
+    // Đọc header TRƯỚC khi consume body
+    let retry_after = if status.as_u16() == 403 {
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok()) // HTTP-date → None
+    } else {
+        None
+    };
     let body = resp.text().await.unwrap_or_default();
+    let reason = (status.as_u16() == 403)
+        .then(|| classify_403(&body))
+        .flatten()
+        .map(str::to_string);
     let message = match status.as_u16() {
         404 => "Không tìm thấy file, hoặc tài khoản này không có quyền xem".to_string(),
         403 if body.contains("cannotDownloadFile") => {
@@ -327,7 +352,12 @@ async fn check(resp: reqwest::Response) -> AppResult<reqwest::Response> {
             .map(|b| b.error.message)
             .unwrap_or(body),
     };
-    Err(AppError::Drive { status: status.as_u16(), message })
+    Err(AppError::Drive {
+        status: status.as_u16(),
+        message,
+        reason,
+        retry_after,
+    })
 }
 
 /// Lấy ID file/thư mục Drive từ link hoặc ID trần.
@@ -413,6 +443,19 @@ mod tests {
         );
         assert_eq!(sanitize_name("Bài 01: Giới thiệu?.mp4"), "Bài 01_ Giới thiệu_.mp4"); // regression cũ
         assert_eq!(sanitize_name("  ..  "), "untitled"); // regression cũ
+    }
+
+    #[test]
+    fn classifies_403_reasons() {
+        assert_eq!(
+            classify_403(r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#),
+            Some("userRateLimitExceeded")
+        );
+        assert_eq!(
+            classify_403(r#"{"error":{"errors":[{"reason":"cannotDownloadFile"}]}}"#),
+            Some("cannotDownloadFile")
+        );
+        assert_eq!(classify_403("other body"), None);
     }
 
     #[test]
