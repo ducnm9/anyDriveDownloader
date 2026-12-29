@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Account, type DriveFile, type Job, type Settings } from "./api";
 
@@ -129,13 +129,37 @@ export default function App() {
   /** Chưa chọn thư mục thì hỏi luôn, để nút tải không bao giờ bị "chết". */
   const ensureDestDir = async (): Promise<string | null> => destDir || chooseDir();
 
-  const resolve = () =>
+  const doResolve = (text: string) =>
     run("resolve", async () => {
-      const r = await api.resolve(account, links);
+      const r = await api.resolve(account, text);
       setPreview(r.files);
       setResolveErrors(r.errors);
       if (r.warnings.length) notify(r.warnings.join(" "), "warn");
     });
+
+  const resolve = () => doResolve(links);
+
+  // Auto-resolve khi dán/sửa link: debounce 600ms sau lần sửa cuối
+  const lastResolved = useRef("");
+  useEffect(() => {
+    const text = links.trim();
+    if (!account || !text || text === lastResolved.current) return;
+    const t = setTimeout(() => {
+      lastResolved.current = text;
+      void doResolve(text);
+    }, 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [links, account]);
+
+  // Xoá sạch textarea → xoá preview
+  useEffect(() => {
+    if (!links.trim()) {
+      setPreview([]);
+      setResolveErrors([]);
+      lastResolved.current = "";
+    }
+  }, [links]);
 
   const start = () =>
     run("start", async () => {
